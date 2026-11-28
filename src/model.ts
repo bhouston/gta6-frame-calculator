@@ -1,362 +1,155 @@
-export const MODEL_VERSION = 1;
-export const MODEL_REVISION = "1.0.0";
-export const costLabels = {
-  gbuffer: "G-buffer prepass",
-  motion: "Depth + motion prepass",
-  hiz: "Hi-Z build",
-  gtao: "GTAO + filter",
-  ssrTrace: "SSR trace",
-  ssrDenoise: "SSR denoise",
-  ssgiTrace: "SSGI trace",
-  ssgiDenoise: "SSGI denoise",
-  gtaoUpsample: "GTAO joint bilateral upsample",
-  ssrUpsample: "SSR joint bilateral upsample",
-  ssgiUpsample: "SSGI joint bilateral upsample",
-  beauty: "Forward beauty",
-  transparent: "Transparents + glass",
-  traa: "TRAA resolve + history",
-  taau: "TAAU resolve + history",
-  output: "Tone map + output",
-  spatialOutput: "Spatial AA + tone map + output",
-} as const;
-export type CostKey = keyof typeof costLabels;
-export const memoryLabels = {
-  gbuffer: "G-buffer",
-  depth: "Depth",
-  motion: "Motion vectors",
-  hdr: "HDR color / resolved signal",
-  previousDepth: "Previous depth",
-  hiz: "Hi-Z pyramid (with mips)",
-  ssrWorking: "SSR working set (denoised)",
-  ssgiWorking: "SSGI working set (denoised)",
-  gtaoWorking: "GTAO working set",
-  traa: "TRAA history + resolve",
-  taau: "TAAU color, lock + resolve",
-} as const;
-export type MemoryKey = keyof typeof memoryLabels;
-export interface Config {
-  version: 1;
-  title: string;
-  width: number;
-  height: number;
-  dpr: number;
-  fps: number;
-  sceneScale: number;
-  aa: "none" | "spatial" | "traa" | "taau";
-  ssr: boolean;
-  ssgi: boolean;
-  gtao: boolean;
-  ssrDenoise: boolean;
-  ssgiDenoise: boolean;
-  transparent: boolean;
-  ssrScale: number;
-  ssgiScale: number;
-  gtaoScale: number;
-  costs: Record<CostKey, number>;
-  memory: Record<MemoryKey, number>;
-}
-export const defaultConfig: Config = {
-  version: 1,
-  title: "Lighting budget",
-  width: 1920,
-  height: 1080,
-  dpr: 1,
-  fps: 60,
-  sceneScale: 1,
-  aa: "traa",
-  ssr: true,
-  ssgi: true,
-  gtao: true,
-  ssrDenoise: true,
-  ssgiDenoise: true,
-  transparent: true,
-  ssrScale: 0.5,
-  ssgiScale: 0.5,
-  gtaoScale: 0.5,
-  costs: {
-    gbuffer: 22,
-    motion: 10,
-    hiz: 7,
-    gtao: 124,
-    ssrTrace: 268,
-    ssrDenoise: 252,
-    ssgiTrace: 152,
-    ssgiDenoise: 240,
-    gtaoUpsample: 60,
-    ssrUpsample: 80,
-    ssgiUpsample: 80,
-    beauty: 76,
-    transparent: 23,
-    traa: 36,
-    taau: 160,
-    output: 12,
-    spatialOutput: 24,
-  },
-  memory: {
-    gbuffer: 16,
-    depth: 4,
-    motion: 4,
-    hdr: 8,
-    previousDepth: 4,
-    hiz: 5,
-    ssrWorking: 24,
-    ssgiWorking: 32,
-    gtaoWorking: 8,
-    traa: 16,
-    taau: 24,
-  },
+export const MiB = 2 ** 20;
+export const GiB = 2 ** 30;
+
+export const stages = [
+  "Camera & ray-tracing scene",
+  "Direct lighting & shadows",
+  "Diffuse bounce light",
+  "Glossy reflections",
+  "Sky, clouds & fog",
+  "Water & scene compositing",
+  "Reconstruction & presentation",
+] as const;
+
+const common = {
+  titleGiB: 12.5,
+  fastGBps: 448, slowGBps: 0, slowPercent: 0, sustainablePercent: 60,
+  cameraTrafficBpp: 100, bvhTrafficMiB: 48, directTrafficBpp: 140,
+  rtShadowRays: 1, giRays: 2, reflectionRays: 1, rayBytes: 320,
+  giTrafficBpp: 96, reflectionTrafficBpp: 112, fogTrafficPerCell: 32,
+  cloudTrafficBpp: 96, waterTrafficBpp: 56, reconstructionTrafficBpp: 40,
+  streamingTrafficMiB: 8, cubeRefreshMiB: 0, waterMirrorTrafficMiB: 0,
+  sceneWidth: 2560, sceneHeight: 1440,
+  outputWidth: 3840, outputHeight: 2160,
+  texturesGiB: 3.5, meshesGiB: 1.2, streamingMiB: 256, otherGiB: 1.5,
+  gbufferBpp: 16, bvhMiB: 512, bvhScratchMiB: 128,
+  shadowSize: 2048, shadowCascades: 4, localAtlasSize: 4096, rtShadowScale: 0,
+  giScale: 50, giBpp: 24, giCacheMiB: 64,
+  reflectionScale: 50, reflectionBpp: 24, cubeSize: 256, cubeCount: 8,
+  froxelTile: 12, froxelSlices: 64, volumeBpp: 20, cloudScale: 50,
+  waterWidth: 512, waterHeight: 256, waterSimMiB: 24,
+  upscaleHistoryBpp: 16, upscaleScratchMiB: 32,
 };
-export const cloneConfig = (config: Config = defaultConfig): Config => structuredClone(config);
-export interface Size {
-  width: number;
-  height: number;
-  pixels: number;
-}
-export interface Pass {
-  id: CostKey;
-  label: string;
-  size: Size;
-  coefficient: number;
-  bytesPerFrame: number;
-  gbps: number;
-  group: string;
-}
+
+export type Config = typeof common;
+export type FieldKey = keyof Config;
+export const consoles = [
+  { id: "ps5", name: "PS5", installed: "16 GB GDDR6", upscaler: "Rockstar TAA", config: common },
+  { id: "pro", name: "PS5 Pro", installed: "16 GB GDDR6 + 2 GB DDR5", upscaler: "PSSR 2",
+    config: { ...common, titleGiB: 13.7, fastGBps: 576, bvhMiB: 768, bvhScratchMiB: 192,
+      rtShadowScale: 50, upscaleScratchMiB: 96 } },
+  { id: "x", name: "Xbox Series X", installed: "16 GB GDDR6", upscaler: "Rockstar TAA",
+    config: { ...common, titleGiB: 13, fastGBps: 560, slowGBps: 336, slowPercent: 10 } },
+  { id: "s", name: "Xbox Series S", installed: "10 GB GDDR6", upscaler: "FSR Upscaling 4",
+    config: { ...common, titleGiB: 7.8, fastGBps: 224, slowGBps: 56, slowPercent: 5, sceneWidth: 1280, sceneHeight: 720, outputWidth: 1920,
+      outputHeight: 1080, texturesGiB: 2.25, meshesGiB: 0.75, streamingMiB: 128, otherGiB: 1.2,
+      bvhMiB: 256, bvhScratchMiB: 64, shadowSize: 1024, localAtlasSize: 2048, giCacheMiB: 32,
+      froxelTile: 16, waterSimMiB: 16, upscaleScratchMiB: 64 } },
+] as const;
+export type ConsoleId = (typeof consoles)[number]["id"];
+export type Stage = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+
 export interface Resource {
-  id: string;
-  label: string;
-  size: Size;
-  bytesPerPixel: number;
+  name: string;
   bytes: number;
-  note: string;
+  stage: Stage;
+  last: Stage;
+  detail: string;
+  persistent: boolean;
 }
-export function scaledSize(width: number, height: number, scale: number): Size {
-  const w = Math.max(1, Math.floor(width * scale));
-  const h = Math.max(1, Math.floor(height * scale));
+
+export function scaledSize(width: number, height: number, scale: number) {
+  const w = Math.max(1, Math.ceil(width * scale));
+  const h = Math.max(1, Math.ceil(height * scale));
   return { width: w, height: h, pixels: w * h };
 }
+
 export function calculate(c: Config) {
-  const canvas = scaledSize(c.width, c.height, c.dpr);
-  const scene = scaledSize(canvas.width, canvas.height, c.sceneScale);
-  const ssr = scaledSize(scene.width, scene.height, c.ssrScale);
-  const ssgi = scaledSize(scene.width, scene.height, c.ssgiScale);
-  const gtao = scaledSize(scene.width, scene.height, c.gtaoScale);
-  const effects = c.ssr || c.ssgi || c.gtao;
-  const temporal = c.aa === "traa" || c.aa === "taau";
-  const histories = temporal || (c.ssr && c.ssrDenoise) || (c.ssgi && c.ssgiDenoise);
-  const passes: Pass[] = [];
-  const resources: Resource[] = [];
-  function pass(id: CostKey, size: Size, group: string, extra = 0) {
-    const coefficient = c.costs[id] + extra;
-    const bytesPerFrame = size.pixels * coefficient;
-    passes.push({
-      id,
-      label: costLabels[id],
-      size,
-      coefficient,
-      bytesPerFrame,
-      gbps: (bytesPerFrame * c.fps) / 1e9,
-      group,
-    });
+  const frame: Resource[] = [];
+  function resource(name: string, bytes: number, stage: Stage, last: Stage, detail: string, persistent = false) {
+    frame.push({ name, bytes, stage, last, detail, persistent });
   }
-  function resource(id: string, label: string, size: Size, bpp: number, note = "") {
-    resources.push({ id, label, size, bytesPerPixel: bpp, bytes: size.pixels * bpp, note });
-  }
-  if (effects) {
-    pass("gbuffer", scene, "shared");
-    resource(
-      "gbuffer",
-      "Shared G-buffer",
-      scene,
-      c.memory.gbuffer,
-      "Depth, normals, material and motion; counted once.",
-    );
-  } else {
-    resource("depth", "Scene depth", scene, c.memory.depth);
-    if (temporal) {
-      pass("motion", scene, "shared");
-      resource("motion", "Motion vectors", scene, c.memory.motion);
-    }
-  }
-  resource("beauty", "HDR beauty", scene, c.memory.hdr);
-  if (histories) resource("previousDepth", "Shared previous depth", scene, c.memory.previousDepth);
-  if (c.ssr) {
-    pass("hiz", scene, "ssr");
-    resource(
-      "hiz",
-      "Hi-Z pyramid",
-      scene,
-      c.memory.hiz,
-      "Approximate bytes per base pixel, including mips.",
-    );
-  }
-  if (c.gtao) {
-    pass("gtao", gtao, "gtao");
-    resource("gtao", "GTAO signal + filter scratch", gtao, c.memory.gtaoWorking);
-  }
-  if (c.ssr) {
-    pass("ssrTrace", ssr, "ssr");
-    if (c.ssrDenoise) pass("ssrDenoise", ssr, "ssr");
-    resource(
-      "ssr",
-      "SSR working set",
-      ssr,
-      c.ssrDenoise ? c.memory.ssrWorking : c.memory.hdr,
-      c.ssrDenoise
-        ? "Raw, temporal/spatial working storage; no inter-effect aliasing."
-        : "Raw signal only.",
-    );
-  }
-  if (c.ssgi) {
-    pass("ssgiTrace", ssgi, "ssgi");
-    if (c.ssgiDenoise) pass("ssgiDenoise", ssgi, "ssgi");
-    resource(
-      "ssgi",
-      "SSGI working set",
-      ssgi,
-      c.ssgiDenoise ? c.memory.ssgiWorking : c.memory.hdr,
-      "Raw GI, ping-pong temporal histories and spatial scratch.",
-    );
-  }
-  for (const [on, size, id, name, bpp, group] of [
-    [c.gtao, gtao, "gtaoUpsample", "Upsampled GTAO", c.memory.depth, "gtao"],
-    [c.ssr, ssr, "ssrUpsample", "Upsampled SSR", c.memory.hdr, "ssr"],
-    [c.ssgi, ssgi, "ssgiUpsample", "Upsampled SSGI", c.memory.hdr, "ssgi"],
-  ] as const) {
-    if (on && (size.width !== scene.width || size.height !== scene.height)) {
-      pass(id, scene, group);
-      resource(id, name, scene, bpp, "Materialized at scene resolution before shading.");
-    }
-  }
-  pass("beauty", scene, "beauty", c.ssgi ? c.memory.hdr : 0);
-  if (c.transparent) pass("transparent", scene, "beauty");
-  if (c.aa === "traa") {
-    pass("traa", scene, "temporal");
-    resource("traa", "TRAA history + resolve", scene, c.memory.traa);
-  }
-  if (c.aa === "taau") {
-    pass("taau", canvas, "temporal");
-    resource(
-      "taau",
-      "TAAU color, lock + resolve",
-      canvas,
-      c.memory.taau,
-      "Output-sized. Traffic coefficient is a provisional estimate.",
-    );
-  }
-  pass(c.aa === "spatial" ? "spatialOutput" : "output", canvas, "output");
-  const bytesPerFrame = passes.reduce((sum, p) => sum + p.bytesPerFrame, 0);
-  const memoryBytes = resources.reduce((sum, r) => sum + r.bytes, 0);
-  const gbps = (bytesPerFrame * c.fps) / 1e9;
-  return {
-    canvas,
-    scene,
-    ssr,
-    ssgi,
-    gtao,
-    passes,
-    resources,
-    bytesPerFrame,
-    memoryBytes,
-    gbps,
-  };
-}
-// A full configuration is required: old model versions never silently change meaning.
-export function validateConfig(value: unknown): Config {
-  if (!value || typeof value !== "object") throw new Error("The configuration is not an object.");
-  const c = value as Record<string, unknown>;
-  if (c.version !== 1) throw new Error("This link uses an unsupported model version.");
-  const result = cloneConfig();
-  for (const key of Object.keys(result) as (keyof Config)[]) {
-    const v = c[key];
-    const fallback = result[key];
-    if (typeof fallback === "number") {
-      if (typeof v !== "number" || !Number.isFinite(v)) throw new Error(`Invalid ${key}.`);
-      (result as unknown as Record<string, unknown>)[key] = v;
-    } else if (typeof fallback === "boolean") {
-      if (typeof v !== "boolean") throw new Error(`Invalid ${key}.`);
-      (result as unknown as Record<string, unknown>)[key] = v;
-    } else if (typeof fallback === "string") {
-      if (typeof v !== "string" || v.length > 100) throw new Error(`Invalid ${key}.`);
-      (result as unknown as Record<string, unknown>)[key] = v;
-    } else {
-      if (!v || typeof v !== "object") throw new Error(`Invalid ${key}.`);
-      for (const nested of Object.keys(fallback)) {
-        const item = (v as Record<string, unknown>)[nested];
-        if (typeof item !== "number" || !Number.isFinite(item) || item < 0 || item > 1e7)
-          throw new Error(`Invalid ${key}.${nested}.`);
-        (result[key] as unknown as Record<string, unknown>)[nested] = item;
-      }
-    }
-  }
-  if (!["none", "spatial", "traa", "taau"].includes(result.aa)) throw new Error("Invalid mode.");
-  if (![result.width, result.height].every((n) => Number.isInteger(n) && n >= 1 && n <= 16384))
-    throw new Error("Invalid viewport dimensions.");
-  if (!(result.dpr >= 0.05 && result.dpr <= 4) || !(result.fps >= 1 && result.fps <= 240))
-    throw new Error("Invalid pixel ratio or frame rate.");
-  if (
-    ![result.sceneScale, result.ssrScale, result.ssgiScale, result.gtaoScale].every(
-      (n) => n >= 0.05 && n <= 1,
-    )
-  )
-    throw new Error("Invalid resolution scale.");
-  return result;
-}
-export function configUrl(config: Config, resultsOnly = false, base = window.location.href) {
-  const url = new URL(base);
-  url.search = "";
-  url.hash = "";
-  url.searchParams.set("view", resultsOnly ? "results" : "editor");
-  const bytes = new TextEncoder().encode(JSON.stringify(validateConfig(config)));
-  url.hash =
-    "c=" +
-    btoa(String.fromCharCode(...bytes))
-      .replaceAll("+", "-")
-      .replaceAll("/", "_")
-      .replaceAll("=", "");
-  return url.href;
-}
-export function readUrl(href: string): { config: Config; resultsOnly: boolean; error?: string } {
-  const url = new URL(href);
-  const resultsOnly = url.searchParams.get("view") === "results";
-  if (!url.hash) return { config: cloneConfig(), resultsOnly };
-  try {
-    const payload = new URLSearchParams(url.hash.slice(1)).get("c");
-    if (!payload || payload.length > 30000) throw new Error("Invalid configuration link.");
-    const binary = atob(payload.replaceAll("-", "+").replaceAll("_", "/"));
-    return {
-      config: validateConfig(
-        JSON.parse(
-          new TextDecoder("utf-8", { fatal: true }).decode(
-            Uint8Array.from(binary, (c) => c.charCodeAt(0)),
-          ),
-        ),
-      ),
-      resultsOnly,
-    };
-  } catch (e) {
-    return {
-      config: cloneConfig(),
-      resultsOnly,
-      error: `${e instanceof Error ? e.message : "Invalid link."} Showing the default configuration.`,
-    };
-  }
-}
-export function csv(config: Config) {
-  const r = calculate(config);
-  const quote = (x: unknown) => `"${String(x).replaceAll('"', '""')}"`;
-  const rows: unknown[][] = [
-    ["Model revision", MODEL_REVISION],
-    ["Calculation", config.title],
-    ["Target FPS", config.fps],
-    ["Memory bandwidth (GB/s)", r.gbps],
-    ["Memory usage (MB)", r.memoryBytes / 1e6],
-    [],
-    ["Pass", "Width", "Height", "Bytes/work pixel", "Bytes/frame", "GB/s"],
+  const scene = scaledSize(c.sceneWidth, c.sceneHeight, 1);
+  const output = scaledSize(c.outputWidth, c.outputHeight, 1);
+  const effectPixels = (percent: number) => percent > 0
+    ? scaledSize(c.sceneWidth, c.sceneHeight, percent / 100).pixels : 0;
+
+  resource("G-buffer", scene.pixels * c.gbufferBpp, 0, 3, "Packed material targets");
+  resource("Depth, motion & prior depth", scene.pixels * 12, 0, 6, "Three 4-byte surfaces");
+  resource("Hierarchical depth", scene.pixels * 4 * (4 / 3), 0, 5, "4 B/px with an approximate mip chain");
+  resource("BVH build scratch", c.bvhScratchMiB * MiB, 0, 0, "Temporary build and update buffers");
+
+  resource("Directional depth maps", c.shadowSize ** 2 * c.shadowCascades * 2, 1, 4, "16-bit depth per cascade");
+  resource("Local shadow atlas", c.localAtlasSize ** 2 * 2, 1, 4, "16-bit depth atlas");
+  resource("Ray-traced shadow history", effectPixels(c.rtShadowScale) * 4, 1, 6, "4 B/px effect history across frames", true);
+  resource("Ray-traced shadow scratch", effectPixels(c.rtShadowScale) * 8, 1, 1, "8 B/px samples and filtering");
+  resource("HDR scene color", scene.pixels * 8, 1, 6, "Shared RGBA16F target");
+
+  resource("Diffuse history", effectPixels(c.giScale) * c.giBpp / 2, 2, 6, "Half the modeled bytes per sample remain in history", true);
+  resource("Diffuse trace & filter scratch", effectPixels(c.giScale) * c.giBpp / 2, 2, 2, "Other half of the diffuse allocation");
+
+  resource("Glossy history", effectPixels(c.reflectionScale) * c.reflectionBpp / 2, 3, 6, "Half the modeled bytes per sample remain in history", true);
+  resource("Glossy trace & filter scratch", effectPixels(c.reflectionScale) * c.reflectionBpp / 2, 3, 3, "Shared estimate for screen and scene traces");
+
+  const cells = Math.ceil(c.sceneWidth / c.froxelTile) * Math.ceil(c.sceneHeight / c.froxelTile) * c.froxelSlices;
+  resource("Fog lighting & integration volumes", cells * c.volumeBpp, 4, 5, "Froxel grid · density, lighting and integration");
+  resource("Cloud buffers", effectPixels(c.cloudScale) * 16, 4, 5, "16 B/px across color, transmittance and scratch");
+
+  resource("Water reflection target", c.waterWidth * c.waterHeight * 8, 5, 5, "RGBA16F · plausible planar or SSR target");
+  resource("Scene color copy", scene.pixels * 8, 5, 5, "RGBA16F input for refraction or transparencies");
+
+  resource("Reconstruction histories", output.pixels * c.upscaleHistoryBpp, 6, 6, "Output-sized history, guide or lock buffers", true);
+  resource("Upscaler scratch", c.upscaleScratchMiB * MiB, 6, 6, "Editable platform-specific allowance");
+  resource("Presentation images", output.pixels * 4 * 3, 6, 6, "Three 32-bit output images", true);
+
+  const shadowPixels = c.shadowSize ** 2 * c.shadowCascades + c.localAtlasSize ** 2;
+  const trafficByStage = [
+    scene.pixels * c.cameraTrafficBpp + (c.bvhTrafficMiB + c.streamingTrafficMiB) * MiB,
+    scene.pixels * c.directTrafficBpp + shadowPixels * 2
+      + effectPixels(c.rtShadowScale) * (16 + c.rtShadowRays * c.rayBytes),
+    effectPixels(c.giScale) * (c.giTrafficBpp + c.giRays * c.rayBytes),
+    effectPixels(c.reflectionScale) * (c.reflectionTrafficBpp + c.reflectionRays * c.rayBytes) + c.cubeRefreshMiB * MiB,
+    cells * c.fogTrafficPerCell + effectPixels(c.cloudScale) * c.cloudTrafficBpp,
+    scene.pixels * c.waterTrafficBpp + c.waterWidth * c.waterHeight * 16 + c.waterMirrorTrafficMiB * MiB,
+    output.pixels * c.reconstructionTrafficBpp,
   ];
-  for (const p of r.passes)
-    rows.push([p.label, p.size.width, p.size.height, p.coefficient, p.bytesPerFrame, p.gbps]);
-  rows.push([], ["Allocation", "Width", "Height", "Bytes/pixel", "Bytes"]);
-  for (const a of r.resources)
-    rows.push([a.label, a.size.width, a.size.height, a.bytesPerPixel, a.bytes]);
-  return rows.map((row) => row.map(quote).join(",")).join("\r\n");
+  const resident = [
+    { name: "Textures & materials", stage: 0, bytes: c.texturesGiB * GiB },
+    { name: "Meshes & animation data", stage: 0, bytes: c.meshesGiB * GiB },
+    { name: "Streaming / upload pool", stage: 0, bytes: c.streamingMiB * MiB },
+    { name: "Ray-tracing BVH", stage: 0, bytes: c.bvhMiB * MiB },
+    { name: "Diffuse irradiance cache", stage: 2, bytes: c.giCacheMiB * MiB },
+    { name: "Prefiltered environment cubemaps", stage: 3,
+      bytes: c.cubeCount * c.cubeSize ** 2 * 6 * 8 * (4 / 3) },
+    { name: "Water simulation state", stage: 5, bytes: c.waterSimMiB * MiB },
+  ];
+  const sum = (resources: { bytes: number }[]) => resources.reduce((total, item) => total + item.bytes, 0);
+  const rows = stages.map((name, index) => {
+    const allocations = frame.filter((item) => item.stage === index);
+    const sceneAllocations = resident.filter((item) => item.stage === index);
+    const live = frame.filter((item) => item.persistent || (item.stage <= index && index <= item.last));
+    return { name, allocations, sceneAllocations, frameBytes: sum(allocations),
+      residentBytes: sum(sceneAllocations), liveBytes: sum(live), trafficBytes: trafficByStage[index] };
+  });
+
+  const peak = rows.reduce((largest, row) => row.liveBytes > largest.liveBytes ? row : largest);
+  const frameTotal = sum(frame);
+  const residentTotal = sum(resident);
+  const titleBytes = c.titleGiB * GiB;
+  const otherBytes = c.otherGiB * GiB;
+  const total = residentTotal + otherBytes + peak.liveBytes;
+  const trafficBytes = trafficByStage.reduce((sum, bytes) => sum + bytes, 0);
+  const fps = 30;
+  const gbps = trafficBytes * fps / 1e9;
+  const slowShare = c.slowGBps > 0 ? c.slowPercent / 100 : 0;
+  const fastGBps = gbps * (1 - slowShare);
+  const slowGBps = gbps * slowShare;
+  const fastBudget = c.fastGBps * c.sustainablePercent / 100;
+  const slowBudget = c.slowGBps * c.sustainablePercent / 100;
+  // Sum service-time fractions as an illustrative shared-interface model.
+  const bandwidthLoad = fastGBps / fastBudget + (slowBudget > 0 ? slowGBps / slowBudget : 0);
+  return { rows, peak, scene, output, frameTotal, residentTotal, titleBytes, otherBytes, total,
+    headroom: titleBytes - total, noReuseTotal: residentTotal + otherBytes + frameTotal,
+    trafficBytes, gbps, fastGBps, slowGBps, fastBudget, slowBudget, bandwidthLoad,
+    bandwidthMs: bandwidthLoad * (1000 / fps) };
 }

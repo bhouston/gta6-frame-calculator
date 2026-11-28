@@ -1,610 +1,210 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  calculate,
-  configUrl,
-  costLabels,
-  csv,
-  memoryLabels,
-  MODEL_REVISION,
-  readUrl,
-} from "./model";
-import type { Config, CostKey, MemoryKey } from "./model";
+import { useState } from "react";
+import { calculate, consoles, GiB, MiB } from "./model";
+import type { Config, ConsoleId, FieldKey } from "./model";
 
-const number = (value: number, digits = 2) =>
-  new Intl.NumberFormat("en", {
-    maximumFractionDigits: digits,
-    minimumFractionDigits: digits,
-  }).format(value);
-const integer = (value: number) => new Intl.NumberFormat("en").format(value);
-const sizeText = (size: { width: number; height: number }) =>
-  `${integer(size.width)} × ${integer(size.height)}`;
-const colors: Record<string, string> = {
-  shared: "#8d9895",
-  gtao: "#c58c35",
-  ssr: "#8b79b7",
-  ssgi: "#3c9c86",
-  beauty: "#596c72",
-  temporal: "#5c88b1",
-  output: "#a5b272",
-};
-function NumberField({
-  label,
-  value,
-  onChange,
-  min = 0,
-  max = 1e7,
-  step = 1,
-  suffix,
-}: {
-  label: string;
-  value: number;
-  onChange: (n: number) => void;
-  min?: number;
-  max?: number;
-  step?: number;
-  suffix?: string;
-}) {
-  return (
-    <label className="field">
-      <span>
-        {label}
-        {suffix && <small>{suffix}</small>}
-      </span>
-      <input
-        type="number"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => {
-          if (e.target.value !== "") {
-            const n = Number(e.target.value);
-            if (Number.isFinite(n)) onChange(Math.min(max, Math.max(min, n)));
-          }
-        }}
-      />
-    </label>
-  );
-}
-function ScaleField({
-  label,
-  value,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  onChange: (n: number) => void;
-}) {
-  return (
-    <label className="field">
-      <span>{label}</span>
-      <select value={value} onChange={(e) => onChange(Number(e.target.value))}>
-        {[...new Set([0.25, 0.5, 2 / 3, 0.75, 1, value])]
-          .sort((a, b) => a - b)
-          .map((n) => (
-            <option key={n} value={n}>
-              {number(n * 100, n === 2 / 3 ? 1 : 0)}% per axis
-            </option>
-          ))}
-      </select>
-    </label>
-  );
-}
-function Toggle({
-  label,
-  checked,
-  onChange,
-  detail,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: (b: boolean) => void;
-  detail?: string;
-}) {
-  return (
-    <label className="toggle">
-      <input
-        type="checkbox"
-        aria-label={label}
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-      />
-      <span>
-        <strong>{label}</strong>
-        {detail && <small>{detail}</small>}
-      </span>
-      <span className="switch" aria-hidden="true" />
-    </label>
-  );
-}
-function ActionIcon({ kind }: { kind: "share" | "download" }) {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      focusable="false"
-    >
-      {kind === "share" ? (
-        <>
-          <circle cx="18" cy="5" r="3" />
-          <circle cx="6" cy="12" r="3" />
-          <circle cx="18" cy="19" r="3" />
-          <path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4" />
-        </>
-      ) : (
-        <>
-          <path d="M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4" />
-        </>
-      )}
-    </svg>
-  );
-}
-function download(contents: string, type: string, filename: string) {
-  const url = URL.createObjectURL(new Blob([contents], { type }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-export default function App() {
-  const [initial] = useState(() => readUrl(window.location.href));
-  const [config, setConfig] = useState(initial.config);
-  const [notice, setNotice] = useState(initial.error ?? "");
-  const [fallbackCopy, setFallbackCopy] = useState("");
-  const [tab, setTab] = useState<"bandwidth" | "usage">("bandwidth");
-  const resultsOnly = initial.resultsOnly;
-  const shareRef = useRef<HTMLTextAreaElement>(null);
-  const result = useMemo(() => calculate(config), [config]);
-  const update = <K extends keyof Config>(key: K, value: Config[K]) =>
-    setConfig((c) => ({ ...c, [key]: value }));
-  const editUrl = configUrl(config, false);
-  const embedUrl = configUrl(config, true);
-  useEffect(() => {
-    if (!initial.error) window.history.replaceState(null, "", configUrl(config, resultsOnly));
-  }, [config, resultsOnly]);
-  useEffect(() => {
-    if (!resultsOnly || window.parent === window || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() =>
-      window.parent.postMessage(
-        {
-          type: "three-aaa-calculator:resize",
-          version: 1,
-          height: Math.ceil(document.body.getBoundingClientRect().height),
-        },
-        "*",
-      ),
-    );
-    observer.observe(document.body);
-    return () => observer.disconnect();
-  }, [resultsOnly]);
-  useEffect(() => {
-    if (fallbackCopy) {
-      shareRef.current?.focus();
-      shareRef.current?.select();
-    }
-  }, [fallbackCopy]);
-  async function copy(value: string, message: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      setNotice(message);
-      setFallbackCopy("");
-    } catch {
-      setFallbackCopy(value);
-      setNotice("Select and copy the text below.");
-    }
+const fmt = (n: number, digits = 1) => n.toLocaleString("en-US", { maximumFractionDigits: digits });
+const mib = (bytes: number) => fmt(bytes / MiB);
+const gib = (bytes: number) => fmt(bytes / GiB, 2);
+const size = (dims: { width: number; height: number }) => `${fmt(dims.width, 0)} × ${fmt(dims.height, 0)}`;
+const rate = (bytes: number) => fmt(bytes * 30 / 1e9);
+
+type Field = [key: FieldKey, label: string, unit: string, min?: number, max?: number, step?: number];
+const groups: { name: string; fields: Field[]; xboxOnly?: boolean }[] = [
+  { name: "Console budgets & resolution", fields: [
+    ["titleGiB", "Memory available to title", "GiB", 0.1, 32, 0.1],
+    ["fastGBps", "Fast / unified memory peak", "GB/s", 1, 2000],
+    ["sustainablePercent", "Sustainable share of peak", "%", 1, 100],
+    ["sceneWidth", "Scene width", "px", 1, 8192], ["sceneHeight", "Scene height", "px", 1, 8192],
+    ["outputWidth", "Output width", "px", 1, 8192], ["outputHeight", "Output height", "px", 1, 8192],
+  ] },
+  { name: "Xbox memory pools", xboxOnly: true, fields: [
+    ["slowGBps", "Slow pool peak", "GB/s", 0, 1000], ["slowPercent", "Traffic assigned to slow pool", "%", 0, 100],
+  ] },
+  { name: "Resident scene & game memory", fields: [
+    ["texturesGiB", "Textures & materials", "GiB", 0, 32, 0.01], ["meshesGiB", "Meshes & animation", "GiB", 0, 32, 0.01],
+    ["streamingMiB", "Streaming / upload pool", "MiB", 0, 4096], ["otherGiB", "Other game memory", "GiB", 0, 32, 0.01],
+    ["streamingTrafficMiB", "Streaming traffic per frame", "MiB", 0, 4096],
+  ] },
+  { name: "Camera & ray-tracing scene", fields: [
+    ["gbufferBpp", "G-buffer allocation", "B/px", 0, 256], ["cameraTrafficBpp", "Camera pass traffic", "B/px", 0, 2048],
+    ["bvhMiB", "Resident BVH", "MiB", 0, 4096], ["bvhScratchMiB", "BVH build scratch", "MiB", 0, 4096],
+    ["bvhTrafficMiB", "BVH build traffic per frame", "MiB", 0, 4096], ["rayBytes", "Off-chip traffic per ray", "B/ray", 0, 8192],
+  ] },
+  { name: "Direct lighting & shadows", fields: [
+    ["shadowSize", "Cascade edge", "px", 0, 8192], ["shadowCascades", "Cascade count", "", 0, 8],
+    ["localAtlasSize", "Local atlas edge", "px", 0, 8192], ["directTrafficBpp", "Lighting and shadow reads", "B/scene px", 0, 2048],
+    ["rtShadowScale", "RT shadow scale per axis", "%", 0, 100], ["rtShadowRays", "Shadow rays per sample", "", 0, 16, 0.25],
+  ] },
+  { name: "Diffuse bounce light", fields: [
+    ["giScale", "Diffuse trace scale per axis", "%", 0, 100], ["giBpp", "Diffuse buffers", "B/sample", 0, 512],
+    ["giCacheMiB", "Irradiance cache", "MiB", 0, 4096], ["giRays", "Mean rays per sample", "", 0, 16, 0.25],
+    ["giTrafficBpp", "Trace and filter texture traffic", "B/sample", 0, 2048],
+  ] },
+  { name: "Glossy reflections", fields: [
+    ["reflectionScale", "Glossy trace scale per axis", "%", 0, 100], ["reflectionBpp", "Glossy buffers", "B/sample", 0, 512],
+    ["reflectionRays", "Mean scene rays per sample", "", 0, 16, 0.25],
+    ["reflectionTrafficBpp", "Trace and filter texture traffic", "B/sample", 0, 2048],
+    ["cubeRefreshMiB", "Cubemap refresh traffic per frame", "MiB", 0, 4096],
+    ["cubeSize", "Environment cubemap face edge", "px", 0, 2048], ["cubeCount", "Resident cubemaps", "", 0, 128],
+  ] },
+  { name: "Sky, clouds & fog", fields: [
+    ["froxelTile", "Fog tile edge", "scene px", 1, 128], ["froxelSlices", "Fog depth slices", "", 0, 256],
+    ["volumeBpp", "Volume buffers", "B/cell", 0, 512], ["fogTrafficPerCell", "Fog traffic", "B/cell", 0, 2048],
+    ["cloudScale", "Cloud buffer scale per axis", "%", 0, 100], ["cloudTrafficBpp", "Cloud traffic", "B/sample", 0, 2048],
+  ] },
+  { name: "Water & scene compositing", fields: [
+    ["waterWidth", "Reflection target width", "px", 0, 4096], ["waterHeight", "Reflection target height", "px", 0, 4096],
+    ["waterMirrorTrafficMiB", "Planar reflection redraw traffic", "MiB/frame", 0, 4096],
+    ["waterSimMiB", "Water simulation state", "MiB", 0, 4096], ["waterTrafficBpp", "Water and compositing traffic", "B/scene px", 0, 2048],
+  ] },
+  { name: "Reconstruction & presentation", fields: [
+    ["upscaleHistoryBpp", "Upscaler history buffers", "B/output px", 0, 512],
+    ["upscaleScratchMiB", "Upscaler scratch", "MiB", 0, 4096],
+    ["reconstructionTrafficBpp", "Reconstruction and output traffic", "B/output px", 0, 2048],
+  ] },
+];
+
+function NumberField({ field, value, onChange }: { field: Field; value: number; onChange: (n: number) => void }) {
+  const [, label, unit, min = 0, max = 8192, step = 1] = field;
+  const [draft, setDraft] = useState<string | null>(null);
+  function valid(raw: string) {
+    const parsed = Number(raw);
+    return raw !== "" && Number.isFinite(parsed) && parsed >= min && parsed <= max && (step !== 1 || Number.isInteger(parsed));
   }
-  const maxPass = Math.max(1e-12, ...result.passes.map((p) => p.gbps));
-  const groups = Object.entries(colors)
-    .map(([id, color]) => ({
-      id,
-      color,
-      gbps: result.passes.filter((p) => p.group === id).reduce((sum, p) => sum + p.gbps, 0),
-    }))
-    .filter((g) => g.gbps > 0);
   return (
-    <div className={resultsOnly ? "app embedded" : "app"}>
-      {!resultsOnly && (
-        <header className="topbar">
-          <a className="brand" href={window.location.pathname}>
-            <span className="brand-mark">△</span>
-            <span>
-              THREE <b>AAA</b>
-              <small>CALCULATOR</small>
-            </span>
-          </a>
-          <div className="top-links">
-            <span className="model-pill">MODEL {MODEL_REVISION}</span>
-            {!resultsOnly && (
-              <a
-                href="https://github.com/bhouston/three-aaa-calculator"
-                target="_blank"
-                rel="noreferrer"
-              >
-                GitHub ↗
-              </a>
-            )}
-          </div>
-        </header>
-      )}
+    <label className="field">
+      <span>{label}{unit && <small>{unit}</small>}</span>
+      <input type="number" min={min} max={max} step={step} value={draft ?? value}
+        onChange={(event) => {
+          const raw = event.target.value;
+          setDraft(raw);
+          if (valid(raw)) onChange(Number(raw));
+        }}
+        onBlur={() => setDraft(null)} />
+    </label>
+  );
+}
+
+function Meter({ value, label }: { value: number; label: string }) {
+  return <span className={`meter ${value > 1 ? "over" : ""}`} role="meter" aria-label={label}
+    aria-valuemin={0} aria-valuemax={Math.max(100, Math.round(value * 100))}
+    aria-valuenow={Math.round(value * 100)} aria-valuetext={`${fmt(value * 100)}% of budget`}>
+    <span style={{ width: `${Math.min(100, value * 100)}%` }} />
+  </span>;
+}
+
+export default function App() {
+  const [active, setActive] = useState<ConsoleId>("ps5");
+  const [edits, setEdits] = useState<Partial<Record<ConsoleId, Config>>>({});
+  const [resetVersion, setResetVersion] = useState(0);
+  const comparison = consoles.map((device) => {
+    const config = edits[device.id] ?? device.config;
+    return { ...device, config, result: calculate(config) };
+  });
+  const current = comparison.find((device) => device.id === active)!;
+  const { config, result } = current;
+  const update = (key: FieldKey, value: number) => setEdits((previous) => ({
+    ...previous, [active]: { ...(previous[active] ?? config), [key]: value },
+  }));
+  const reset = () => {
+    setEdits((previous) => ({ ...previous, [active]: undefined }));
+    setResetVersion((previous) => previous + 1);
+  };
+
+  return (
+    <>
+      <header className="topbar">
+        <a className="brand" href="./">GTA VI <b>Frame Calculator</b></a>
+        <a href="#method">Model & sources</a>
+      </header>
       <main>
         <section className="intro">
-          <div>
-            <h1>
-              {resultsOnly ? (
-                config.title
-              ) : (
-                <>
-                  A frame has a budget.
-                  <br />
-                  <span>Make every pass count.</span>
-                </>
-              )}
-            </h1>
-            <p className="intro-copy">
-              {resultsOnly
-                ? `${sizeText(result.canvas)} canvas · ${sizeText(result.scene)} scene · ${config.fps} fps · ${config.aa.toUpperCase()}`
-                : "Explore the memory usage and memory bandwidth of a Three.js lighting pipeline. Change the frame, inspect the tradeoffs, and share the exact result."}
-            </p>
-          </div>
-          {resultsOnly ? (
-            <a className="button primary" href={editUrl} target="_blank" rel="noreferrer">
-              Edit ↗
-            </a>
-          ) : (
-            <div className="intro-index">
-              <span>01 / CONFIGURE</span>
-              <span>02 / INSPECT</span>
-              <span>03 / SHARE</span>
-            </div>
-          )}
+          <h1>Console rendering budget</h1>
+          <p>Estimate how much memory a GTA VI frame might occupy and how much data it could move at <strong>30 fps</strong>. The resolutions come from Rockstar. The allocation sizes, traffic coefficients, and memory budgets are editable modeling assumptions.</p>
         </section>
+        <section className="console-grid" aria-label="Compare consoles">
+          {comparison.map((device) => {
+            const r = device.result;
+            return <button type="button" key={device.id} className="console" aria-label={device.name} aria-describedby={`${device.id}-budget`} aria-pressed={active === device.id}
+              onClick={() => setActive(device.id)}>
+              <strong>{device.name}</strong>
+              <span className="spec">{size(r.scene)} · {device.upscaler}</span>
+              <span className="console-stat"><span>Title memory</span><b>{gib(r.total)} / {gib(r.titleBytes)} GiB</b></span>
+              <Meter value={r.total / r.titleBytes} label="Title memory utilization" />
+              <span className="console-stat" id={`${device.id}-budget`}><span>Bandwidth at 30 fps</span><b>{fmt(r.gbps)} GB/s · {fmt(r.bandwidthLoad * 100)}%</b></span>
+              <Meter value={r.bandwidthLoad} label="Bandwidth utilization" />
+            </button>;
+          })}
+        </section>
+
         <div className="workspace">
-          {!resultsOnly && (
-            <aside className="controls" aria-label="Calculator settings">
-              <section className="control-section">
-                <div className="section-label">
-                  <span>01</span>
-                  <h2>Calculation</h2>
-                </div>
-                <label className="field">
-                  <span>Calculation title</span>
-                  <input
-                    maxLength={100}
-                    value={config.title}
-                    onChange={(e) => update("title", e.target.value)}
-                  />
-                </label>
-              </section>
-              <section className="control-section">
-                <div className="section-label">
-                  <span>02</span>
-                  <h2>The frame</h2>
-                </div>
-                <div className="field-pair">
-                  <NumberField
-                    label="CSS width"
-                    value={config.width}
-                    min={1}
-                    max={16384}
-                    onChange={(n) => update("width", Math.round(n))}
-                  />
-                  <NumberField
-                    label="CSS height"
-                    value={config.height}
-                    min={1}
-                    max={16384}
-                    onChange={(n) => update("height", Math.round(n))}
-                  />
-                </div>
-                <div className="field-pair">
-                  <NumberField
-                    label="Pixel ratio"
-                    value={config.dpr}
-                    min={0.05}
-                    max={4}
-                    step={0.05}
-                    onChange={(n) => update("dpr", n)}
-                  />
-                  <NumberField
-                    label="Target fps"
-                    value={config.fps}
-                    min={1}
-                    max={240}
-                    onChange={(n) => update("fps", n)}
-                  />
-                </div>
-                <ScaleField
-                  label="Scene scale"
-                  value={config.sceneScale}
-                  onChange={(n) => update("sceneScale", n)}
-                />
-                <label className="field">
-                  <span>Reconstruction / AA</span>
-                  <select
-                    value={config.aa}
-                    onChange={(e) => update("aa", e.target.value as Config["aa"])}
-                  >
-                    <option value="none">None · tone map only</option>
-                    <option value="spatial">Spatial AA · no history</option>
-                    <option value="traa">TRAA · scene resolution</option>
-                    <option value="taau">TAAU · canvas resolution</option>
-                  </select>
-                </label>
-                <div className="resolution-note">
-                  <span>
-                    CANVAS <b>{sizeText(result.canvas)}</b>
-                  </span>
-                  <span>
-                    SCENE <b>{sizeText(result.scene)}</b>
-                  </span>
-                </div>
-              </section>
-              <section className="control-section">
-                <div className="section-label">
-                  <span>03</span>
-                  <h2>Lighting passes</h2>
-                </div>
-                {(["ssr", "ssgi", "gtao"] as const).map((id) => (
-                  <div key={id} className={`effect ${config[id] ? "" : "disabled"}`}>
-                    <Toggle
-                      label={id.toUpperCase()}
-                      checked={config[id]}
-                      onChange={(b) => update(id, b)}
-                      detail={
-                        {
-                          ssr: "Screen-space reflections",
-                          ssgi: "Screen-space diffuse bounce",
-                          gtao: "Ground-truth ambient occlusion",
-                        }[id]
-                      }
-                    />
-                    {config[id] && (
-                      <>
-                        <ScaleField
-                          label={`${id.toUpperCase()} resolution`}
-                          value={config[`${id}Scale`]}
-                          onChange={(n) => update(`${id}Scale`, n)}
-                        />
-                        {id !== "gtao" && (
-                          <Toggle
-                            label="Temporal + spatial denoise"
-                            checked={config[`${id}Denoise`]}
-                            onChange={(b) => update(`${id}Denoise`, b)}
-                          />
-                        )}
-                      </>
-                    )}
-                  </div>
-                ))}
-                <Toggle
-                  label="Transparents + glass"
-                  checked={config.transparent}
-                  onChange={(b) => update("transparent", b)}
-                  detail="Nominal quarter-screen coverage"
-                />
-              </section>
-            </aside>
-          )}
-          <div className="results">
-            <section className="summary" aria-label="Totals">
-              <div className="metric">
-                <span>Memory Bandwidth</span>
-                <strong data-testid="total-bandwidth">
-                  {number(result.gbps)}
-                  <small>GB/s</small>
-                </strong>
-              </div>
-              <div className="metric">
-                <span>Memory Usage</span>
-                <strong data-testid="total-memory">
-                  {number(result.memoryBytes / 1e6)}
-                  <small>MB</small>
-                </strong>
-              </div>
-            </section>
-
-            <section className="panel breakdown">
-              <div className="breakdown-toolbar">
-                {tab === "bandwidth" && (
-                  <div className="stacked-bar" aria-label="Bandwidth share by pass group">
-                    {groups.map((g) => (
-                      <span
-                        key={g.id}
-                        style={{ width: `${(g.gbps / result.gbps) * 100}%`, background: g.color }}
-                        title={`${g.id}: ${number(g.gbps)} GB/s`}
-                      />
-                    ))}
-                  </div>
-                )}
-                <div className="tabs" role="tablist" aria-label="Result breakdown">
-                  <button
-                    role="tab"
-                    aria-selected={tab === "bandwidth"}
-                    onClick={() => setTab("bandwidth")}
-                  >
-                    Bandwidth
-                  </button>
-                  <button
-                    role="tab"
-                    aria-selected={tab === "usage"}
-                    onClick={() => setTab("usage")}
-                  >
-                    Usage
-                  </button>
-                </div>
-              </div>
-              {tab === "bandwidth" ? (
-                <>
-                  <div className="legend">
-                    {groups.map((g) => (
-                      <span key={g.id}>
-                        <i style={{ background: g.color }} />
-                        {g.id === "shared" ? "Shared inputs" : g.id.toUpperCase()}
-                      </span>
-                    ))}
-                  </div>
-                  <div className="table-scroll">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Pass</th>
-                          <th>Resolution</th>
-                          <th title="Logical reads plus writes per working pixel">B/pixel</th>
-                          <th>GB/s</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {result.passes.map((p) => (
-                          <tr key={p.id}>
-                            <td>
-                              <span className="pass-dot" style={{ background: colors[p.group] }} />
-                              {p.label}
-                              <span
-                                className="row-bar"
-                                style={{
-                                  width: `${(p.gbps / maxPass) * 90}%`,
-                                  background: colors[p.group],
-                                }}
-                              />
-                            </td>
-                            <td>{sizeText(p.size)}</td>
-                            <td>{number(p.coefficient, 0)}</td>
-                            <td>{number(p.gbps, 3)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  {config.aa === "taau" && (
-                    <p className="table-note">
-                      TAAU traffic is a provisional estimate, not a measured implementation cost.
-                    </p>
-                  )}
-                </>
-              ) : (
-                <>
-                  <div className="table-scroll">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Allocation</th>
-                          <th>Resolution</th>
-                          <th>B/pixel</th>
-                          <th>MB</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {result.resources.map((r) => (
-                          <tr key={r.id}>
-                            <td title={r.note}>{r.label}</td>
-                            <td>{sizeText(r.size)}</td>
-                            <td>{r.bytesPerPixel}</td>
-                            <td>{number(r.bytes / 1e6, 3)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </>
-              )}
-            </section>
-
-            {!resultsOnly && (
-              <section className="panel share">
-                <h2>Share</h2>
-                <div className="share-actions">
-                  <button
-                    className="button primary"
-                    onClick={() => copy(embedUrl, "Results-only link copied.")}
-                  >
-                    <ActionIcon kind="share" />
-                    Results Only
-                  </button>
-                  <button className="button" onClick={() => copy(editUrl, "Editable link copied.")}>
-                    <ActionIcon kind="share" />
-                    Editable
-                  </button>
-                  <button
-                    className="button"
-                    onClick={() =>
-                      download(csv(config), "text/csv;charset=utf-8", "three-aaa-budget.csv")
-                    }
-                  >
-                    <ActionIcon kind="download" />
-                    CSV
-                  </button>
-                </div>
-              </section>
-            )}
-            {notice && (
-              <p role="status" className="notice">
-                {notice}
-              </p>
-            )}
-            {fallbackCopy && (
-              <textarea
-                className="copy-fallback"
-                aria-label="Text to copy"
-                readOnly
-                ref={shareRef}
-                value={fallbackCopy}
-              />
-            )}
-            {!resultsOnly && (
-              <details className="panel assumptions">
-                <summary>
-                  Model assumptions <span>Inspect & edit coefficients +</span>
-                </summary>
-                <p>
-                  These are logical traffic budgets, not measured DRAM traffic. Caches can absorb
-                  reads; latency, ALU work and pass overhead remain additional. TAAU's default 160
-                  B/output pixel is provisional and editable. GTAO has a signal and filter scratch
-                  target; every materialized upsample has its own allocation. This explicit
-                  inventory is more complete than the article's original rough totals.
-                </p>
-                <p>
-                  SSGI: one ray with 32 depth fetches, temporal accumulation and two five-tap
-                  spatial filters. Raw GI, two histories and scratch use four RGBA16F targets.
-                  Upsampling uses four GI/depth/normal taps plus center guides and an output write.
-                  The proposed model is not a measurement of the current SSGI addon. Forward beauty
-                  keeps a nominal fixed material/cache budget and adds one HDR GI read when SSGI is
-                  on. No live shadows, MSAA or bloom are included.
-                </p>
-                <h3>Bandwidth · bytes per working pixel</h3>
-                <div className="assumption-grid">
-                  {Object.entries(costLabels).map(([key, label]) => (
-                    <NumberField
-                      key={key}
-                      label={label}
-                      value={config.costs[key as CostKey]}
-                      onChange={(n) => update("costs", { ...config.costs, [key]: n })}
-                    />
-                  ))}
-                </div>
-                <h3>Memory usage · bytes per allocation pixel</h3>
-                <div className="assumption-grid">
-                  {Object.entries(memoryLabels).map(([key, label]) => (
-                    <NumberField
-                      key={key}
-                      label={label}
-                      value={config.memory[key as MemoryKey]}
-                      onChange={(n) => update("memory", { ...config.memory, [key]: n })}
-                    />
-                  ))}
+          <aside className="panel assumptions" aria-label={`${current.name} assumptions`}>
+            <div className="panel-head"><h2>{current.name} assumptions</h2><button className="reset" onClick={reset}>Reset</button></div>
+            {groups.filter((group) => !group.xboxOnly || active === "x" || active === "s").map((group, index) => (
+              <details key={`${active}-${resetVersion}-${group.name}`} open={index === 0 ? true : undefined}>
+                <summary>{group.name}</summary>
+                <div className="fields">
+                  {group.fields.map((field) => <NumberField key={field[0]} field={field} value={config[field[0]]}
+                    onChange={(value) => update(field[0], value)} />)}
                 </div>
               </details>
-            )}
-          </div>
+            ))}
+          </aside>
+
+          <section className="panel results" aria-label={`${current.name} stage breakdown`}>
+            <div className="panel-head"><div><h2>{current.name} breakdown</h2>
+              <p>{size(result.scene)} scene, {size(result.output)} output · {current.installed} installed</p></div></div>
+            <div className="summary">
+              <div><span>Frame buffers at peak</span><strong>{mib(result.peak.liveBytes)} MiB</strong></div>
+              <div><span>Resident scene</span><strong>{gib(result.residentTotal)} GiB</strong></div>
+              <div><span>Title headroom</span><strong className={result.headroom < 0 ? "negative" : undefined}>{gib(result.headroom)} GiB</strong></div>
+              <div><span>Bandwidth at 30 fps</span><strong>{fmt(result.gbps)} GB/s</strong></div>
+            </div>
+            <div className="table-scroll">
+              <table>
+                <thead><tr><th scope="col">Frame stage</th><th scope="col">Frame buffers<br />MiB</th>
+                  <th scope="col">Resident<br />MiB</th><th scope="col">Live buffers<br />MiB</th>
+                  <th scope="col">Traffic<br />MiB/frame</th><th scope="col">At 30 fps<br />GB/s</th></tr></thead>
+                <tbody>{result.rows.map((row) => (
+                  <tr key={row.name} className={row === result.peak ? "peak" : undefined}>
+                    <th scope="row"><a href={`#resources-${row.name.split(" ")[0].toLowerCase()}`}>{row.name}</a></th>
+                    <td>{mib(row.frameBytes)}</td><td>{mib(row.residentBytes)}</td><td>{mib(row.liveBytes)}</td>
+                    <td>{mib(row.trafficBytes)}</td><td>{rate(row.trafficBytes)}</td>
+                  </tr>
+                ))}</tbody>
+                <tfoot><tr><th scope="row">Total / peak live</th><td>{mib(result.frameTotal)}</td>
+                  <td>{mib(result.residentTotal)}</td><td>{mib(result.peak.liveBytes)}</td>
+                  <td>{mib(result.trafficBytes)}</td><td>{fmt(result.gbps)}</td></tr></tfoot>
+              </table>
+            </div>
+            <div className="notes">
+              <p>Peak live buffers occur at <strong>{result.peak.name.toLowerCase()}</strong>. Including {gib(result.otherBytes)} GiB of other game memory, the modeled total is {gib(result.total)} GiB with ideal buffer reuse and {gib(result.noReuseTotal)} GiB if buffers have separate backing.</p>
+              <p>The traffic model uses <strong>{fmt(result.bandwidthLoad * 100)}%</strong> of the assumed bandwidth budget, equivalent to {fmt(result.bandwidthMs)} ms of memory service per 33.3 ms frame. {fmt(result.fastGBps)} / {fmt(result.fastBudget)} GB/s {result.slowBudget ? `fast pool and ${fmt(result.slowGBps)} / ${fmt(result.slowBudget)} GB/s slow pool` : "unified pool"}.</p>
+            </div>
+            <div className="resources">
+              <h3>What each stage allocates</h3>
+              {result.rows.map((row) => <details key={row.name} id={`resources-${row.name.split(" ")[0].toLowerCase()}`}>
+                <summary>{row.name}</summary>
+                <ul>{row.allocations.map((item) => <li key={item.name}><b>{item.name}</b> · {mib(item.bytes)} MiB
+                  <small>{item.detail}</small></li>)}
+                  {row.sceneAllocations.map((item) => <li key={item.name}><b>{item.name}</b> · {mib(item.bytes)} MiB
+                    <small>Resident scene data</small></li>)}</ul>
+              </details>)}
+            </div>
+          </section>
         </div>
+
+        <section className="panel method" id="method">
+          <h2>Model & sources</h2>
+          <p>Frame allocations multiply dimensions by bytes per sample. Persistent resources count throughout the frame. Live totals assume a serial schedule and ideal reuse of memory after a buffer's last modeled use. Parallel passes, work in flight, alignment, heap fragmentation, or additional buffers can raise the actual peak. Resident scene pools and other game memory are illustrative.</p>
+          <p>Bandwidth estimates multiply reads and writes per sample by the sample count and add assumed off-chip bytes per ray. The 30 fps rate converts bytes per frame to decimal GB/s. The Xbox split sums the two pools' budget fractions as a shared-interface approximation. Cache behavior, compression, overlap, and compute can change what fits. Staying within both budgets leaves that scenario open. Compute and GPU timings still matter.</p>
+          <ul>
+            <li>Rockstar specifies the scene and output resolutions, reconstruction, 30 fps target, and Series S memory pressure. <a href="https://wccftech.com/grand-theft-auto-vi-amd-fsr-4-xbox-series-s-ray-tracing/amp/">Rockstar technical interview</a></li>
+            <li>Peak bandwidth follows the hardware specifications. Title memory is editable, with approximate PS5 starting points and Xbox figures from a published Snowdrop example. <a href="https://blog.playstation.com/?p=222348">PS5 specs</a> · <a href="https://www.youtube.com/watch?v=lXMwXJsMfIQ&t=247s">PS5 Pro seminar</a> · <a href="https://www.xbox.com/en-us/consoles/xbox-series-x">Series X specs</a> · <a href="https://www.xbox.com/en-us/consoles/xbox-series-s">Series S specs</a> · <a href="https://media.gdcvault.com/gdc2024/Slides/GDC%2Bslide%2Bpresentations/Simmons_Joshua_Upgrading_the_Snowdrop.pdf">Snowdrop memory slides</a></li>
+            <li>The rendering allocations and traffic are scenario estimates. The settings thread provides leads such as the water reflection target and relative BVH tiers. <a href="https://x.com/MadeByNik1/status/2125788937725628850">Settings screenshots</a> · <a href="https://www.gdcvault.com/play/1034763/">Snowdrop console lighting reference</a></li>
+          </ul>
+        </section>
       </main>
-    </div>
+    </>
   );
 }
