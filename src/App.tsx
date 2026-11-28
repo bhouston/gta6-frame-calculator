@@ -52,6 +52,11 @@ const groups: { name: string; fields: Field[]; xboxOnly?: boolean }[] = [
     ["volumeBpp", "Volume buffers", "B/cell", 0, 512], ["fogTrafficPerCell", "Fog traffic", "B/cell", 0, 2048],
     ["cloudScale", "Cloud buffer scale per axis", "%", 0, 100], ["cloudTrafficBpp", "Cloud traffic", "B/sample", 0, 2048],
   ] },
+  { name: "Skin & hair", fields: [
+    ["skinBpp", "Skin diffuse and blur targets", "B/scene px", 0, 256], ["hairBpp", "Hair visibility and color", "B/scene px", 0, 256],
+    ["hairStrandsMiB", "Resident strand geometry", "MiB", 0, 4096], ["hairTrafficMiB", "Strand simulation and draw traffic", "MiB/frame", 0, 4096],
+    ["characterTrafficBpp", "Skin blur and hair shading traffic", "B/scene px", 0, 2048],
+  ] },
   { name: "Water & scene compositing", fields: [
     ["waterWidth", "Reflection target width", "px", 0, 4096], ["waterHeight", "Reflection target height", "px", 0, 4096],
     ["waterMirrorTrafficMiB", "Planar reflection redraw traffic", "MiB/frame", 0, 4096],
