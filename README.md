@@ -25,4 +25,4 @@ Source links and modeling details are available in the calculator.
 
 ## Deployment
 
-GitHub Actions runs the checks and deploys green `main` builds to GitHub Pages. The Pages custom domain is `gta6-frame-calculator.ben3d.ca`, with a Cloudflare DNS CNAME pointing to `bhouston.github.io`.
+GitHub Actions runs the checks and deploys green `main` builds to GitHub Pages. The Pages custom domain is `gta6-frame-calculator.ben3d.ca`, with a Cloudflare-proxied CNAME pointing to `bhouston.github.io`. Cloudflare serves public HTTPS with GitHub Pages as the origin.
