@@ -39,10 +39,19 @@ describe("frame budget", () => {
   });
 
   it("keeps the 512×256 water target separate from the main resolution and can remove it", () => {
-    const base = calculate(seriesS).rows[5];
-    const noTarget = calculate({ ...seriesS, waterWidth: 0 }).rows[5];
+    const base = calculate(seriesS).rows[6];
+    const noTarget = calculate({ ...seriesS, waterWidth: 0 }).rows[6];
     expect(base.frameBytes - noTarget.frameBytes).toBe(MiB);
     expect(base.trafficBytes - noTarget.trafficBytes).toBe(2 * MiB);
+  });
+
+  it("sizes the skin and hair targets by scene resolution and keeps strand geometry resident", () => {
+    const base = calculate(ps5).rows[5];
+    const small = calculate(seriesS).rows[5];
+    expect(base.name).toBe("Skin & hair");
+    expect(base.frameBytes).toBe(2560 * 1440 * (ps5.skinBpp + ps5.hairBpp));
+    expect(small.frameBytes * 4).toBe(base.frameBytes);
+    expect(base.residentBytes).toBe(ps5.hairStrandsMiB * MiB);
   });
 
   it("reports a signed deficit when the title budget is exceeded", () => {
